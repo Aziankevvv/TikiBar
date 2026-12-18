@@ -229,11 +229,15 @@ local function renderShop()
     centered(4,current=='success' and 'Vielen Dank fuer deinen Einkauf!' or 'Karte wird sofort wieder ausgeworfen',colors.white)
     shopButton(2,5,math.min(18,sw-2),1,current=='success' and 'FERTIG' or 'START',colors.green,current=='success' and 'cancel' or 'start')
   elseif current=='pin' then
-    centered(3,'PIN: '..string.rep('*',#pin),colors.yellow)
-    local keys={'1','2','3','4','5','6','7','8','9','C','0','OK'}
-    local w=math.floor(sw/#keys)
-    for i,k in ipairs(keys) do shopButton((i-1)*w+1,4,w,1,k,k=='OK' and colors.green or (k=='C' and colors.red or colors.blue),'pin',k) end
-    shopButton(2,5,12,1,'ABBRUCH',colors.red,'cancel')
+    bar(shop,1,'  TIKI BAR  |  PIN: '..string.rep('*',#pin),colors.brown,colors.yellow)
+    shopButton(sw-10,2,10,1,'ABBRUCH',colors.red,'cancel')
+    local numbers={'1','2','3','4','5','6','7','8','9','C','0','OK'}
+    local w=math.floor((sw-4)/3)
+    local start=math.floor((sw-(3*w+2))/2)+1
+    for i,k in ipairs(numbers) do
+      local col=(i-1)%3; local row=math.floor((i-1)/3)
+      shopButton(start+col*(w+1),3+row,w,1,k,k=='OK' and colors.green or (k=='C' and colors.red or colors.blue),'pin',k)
+    end
   elseif current=='confirm' then
     centered(3,'GESAMT: $'..cash(total()),colors.yellow)
     centered(4,'Ware wird am Ausgang ausgegeben',colors.white)
@@ -266,6 +270,21 @@ end
 
 local adminHits={}
 local adminUnlocked, adminInput, adminShift, adminLastTouch = false, '', true, os.clock()
+local adminPasswordInput = ''
+local function renderTerminal()
+  term.setBackgroundColor(colors.black); term.setTextColor(colors.white)
+  term.clear(); term.setCursorPos(1,1)
+  term.write('TIKI BAR - ADMIN')
+  term.setCursorPos(1,3)
+  if adminUnlocked then
+    term.write('Admin angemeldet.')
+    term.setCursorPos(1,4); term.write('Einstellungen am Monitor.')
+  else
+    term.write('Passwort eingeben und Enter druecken:')
+    term.setCursorPos(1,4); term.write(string.rep('*',#adminPasswordInput))
+    term.setCursorPos(1,6); term.write(astatus:sub(1,term.getSize()))
+  end
+end
 local function adminHit(x,y,w,h,action,value)
   adminHits[#adminHits+1]={x=x,y=y,w=w,h=h,action=action,value=value}
 end
@@ -287,11 +306,13 @@ end
 local function renderAdmin()
   adminHits={}
   admin.setBackgroundColor(colors.black); admin.clear()
-  if not adminUnlocked or (selected and adminMode=='name') then
-    local login=not adminUnlocked
-    bar(admin,1,login and ' ADMIN LOGIN' or ' ARTIKELNAME',colors.black,colors.yellow)
-    local shown=login and string.rep('*',#adminInput) or adminInput
-    bar(admin,2,' '..shown:sub(-aw+2),colors.gray,colors.white)
+  if not adminUnlocked then
+    bar(admin,1,' ADMIN LOGIN',colors.black,colors.yellow)
+    bar(admin,3,' Passwort am Computer eingeben',colors.gray,colors.white)
+    bar(admin,5,' Danach Enter druecken',colors.gray,colors.white)
+  elseif selected and adminMode=='name' then
+    bar(admin,1,' ARTIKELNAME',colors.black,colors.yellow)
+    bar(admin,2,' '..adminInput:sub(-aw+2),colors.gray,colors.white)
     local rows={'QWERTYUIOP','ASDFGHJKL','ZXCVBNM','1234567890'}
     local width=math.floor(aw/10)
     for row,letters in ipairs(rows) do
@@ -491,6 +512,7 @@ local function shopTouch(x,y)
   end
 end
 local function adminTouch(x,y)
+  if not adminUnlocked then return end
   local action,value
   for _,area in ipairs(adminHits) do
     if x>=area.x and x<area.x+area.w and y>=area.y and y<area.y+area.h then
@@ -503,19 +525,12 @@ local function adminTouch(x,y)
   elseif action=='space' then if #adminInput<40 then adminInput=adminInput..' ' end
   elseif action=='delete' then adminInput=adminInput:sub(1,-2)
   elseif action=='text_cancel' then
-    adminInput=''; if adminUnlocked then adminMode='price' end
+    adminInput=''; adminMode='price'
   elseif action=='text_ok' then
-    if not adminUnlocked then
-      if adminInput==(cfg.adminPassword or 'Filipp') then
-        adminUnlocked=true; adminLastTouch=os.clock(); astatus='Angemeldet'; tone(16)
-      else astatus='Falsches Passwort'; tone(2) end
-    else
-      local name=adminInput:match('^%s*(.-)%s*$')
-      itemNames[selected]=name~='' and name or nil
-      save(namesPath,itemNames); refresh(); adminMode='price'; astatus='Name gespeichert'; tone(16)
-    end
+    local name=adminInput:match('^%s*(.-)%s*$')
+    itemNames[selected]=name~='' and name or nil
+    save(namesPath,itemNames); refresh(); adminMode='price'; astatus='Name gespeichert'; tone(16)
     adminInput=''; adminShift=true
-  elseif not adminUnlocked then return
   elseif action=='lock' then adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Gesperrt'
   elseif action=='choose_name' then adminMode='name'; adminInput=''; adminShift=true
   elseif action=='select' then
@@ -557,8 +572,19 @@ local function main()
       end
     end
     renderAdmin()
+    renderTerminal()
     local ev,a,b,c=os.pullEventRaw()
     if ev=='terminate' then return
+    elseif ev=='char' and not adminUnlocked then
+      if #adminPasswordInput<40 then adminPasswordInput=adminPasswordInput..a end
+    elseif ev=='key' and not adminUnlocked then
+      if a==keys.backspace then adminPasswordInput=adminPasswordInput:sub(1,-2)
+      elseif a==keys.enter or a==keys.numPadEnter then
+        if adminPasswordInput==(cfg.adminPassword or 'Filipp') then
+          adminUnlocked=true; adminLastTouch=os.clock(); astatus='Angemeldet'; tone(16)
+        else astatus='Falsches Passwort'; tone(2) end
+        adminPasswordInput=''
+      end
     elseif ev=='monitor_touch' then
       if a==cfg.adminMonitor then adminLastTouch=os.clock(); tone(8); adminTouch(b,c)
       else

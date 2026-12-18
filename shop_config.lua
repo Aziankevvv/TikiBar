@@ -6,7 +6,7 @@ return {
   adminMonitor = 'right', -- Admin monitor directly on the computer's right side.
   adminPassword = 'Filipp',
   speakers = { 'speaker_108', 'speaker_109', 'speaker_110', 'speaker_111' }, -- Optional; all connected speakers play together.
-  stocks = { 'binniecore:tile_machine_67' },
+  stocks = { 'binniecore:tile_machine_68' },
   -- Each output is the dropper belonging to that particular side.
   sides = {
     { monitor='monitor_260', drive='drive_99',  output='minecraft:dropper_6' },

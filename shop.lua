@@ -80,19 +80,26 @@ for _,name in ipairs(cfg.stocks) do
   assert(not used[name] and type(p.list)=='function' and (type(p.getItemDetail)=='function' or type(p.getItemMeta)=='function') and type(p.pushItems)=='function', 'Stock inventory API missing or conflicts with another device: '..name)
 end
 rednet.open(cfg.modem)
-local speaker = cfg.speaker and peripheral.wrap(cfg.speaker)
+local speakers={}
+for _,name in ipairs(cfg.speakers or (cfg.speaker and {cfg.speaker} or {})) do
+  local device=peripheral.wrap(name)
+  if device and type(device.playNote)=='function' then speakers[#speakers+1]=device end
+end
+local function play(instrument,volume,pitch)
+  for _,speaker in ipairs(speakers) do pcall(speaker.playNote,instrument,volume,pitch) end
+end
 local function tone(i)
-  if speaker then pcall(speaker.playNote, 'harp', 0.6, math.max(0, math.min(24, i or 8))) end
+  play('harp', 0.6, math.max(0, math.min(24, i or 8)))
 end
 local thresholds={1,10,100,1000,10000,50000,100000,250000,500000,1000000,2500000,5000000,10000000,25000000,50000000,100000000,250000000,500000000,1000000000,10000000000}
 local function celebrate(total)
   local level=1
   for i,v in ipairs(thresholds) do if total>=v then level=i end end
-  if speaker then
-    pcall(speaker.playNote, level>=15 and 'pling' or 'bell', 1, math.min(24,level+3))
+  if #speakers>0 then
+    play(level>=15 and 'pling' or 'bell', 1, math.min(24,level+3))
     sleep(0.15)
-    pcall(speaker.playNote, level>=10 and 'bell' or 'harp', 1, math.min(24,level+5))
-    if level>=15 then sleep(0.15); pcall(speaker.playNote, 'pling', 1, 24) end
+    play(level>=10 and 'bell' or 'harp', 1, math.min(24,level+5))
+    if level>=15 then sleep(0.15); play('pling', 1, 24) end
   end
 end
 local function cash(n) return string.format('%.0f', n or 0):reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,','') end

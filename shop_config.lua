@@ -5,14 +5,14 @@ return {
   modem = 'left',  -- Rednet modem to the bank and leaderboard.
   adminMonitor = 'right', -- Admin monitor directly on the computer's right side.
   adminPassword = 'Filipp',
-  speaker = 'speaker_1', -- Optional; sounds are skipped if absent.
-  stocks = { 'stock_inventory' },
-  -- Each output is the hopper or inventory for that particular side.
+  speakers = { 'speaker_108', 'speaker_109', 'speaker_110', 'speaker_111' }, -- Optional; all connected speakers play together.
+  stocks = { 'binniecore:tile_machine_67' },
+  -- Each output is the dropper belonging to that particular side.
   sides = {
-    { monitor='monitor_1', drive='drive_1', output='hopper_1' },
-    { monitor='monitor_2', drive='drive_2', output='hopper_2' },
-    { monitor='monitor_3', drive='drive_3', output='hopper_3' },
-    { monitor='monitor_4', drive='drive_4', output='hopper_4' },
+    { monitor='monitor_260', drive='drive_99',  output='minecraft:dropper_6' },
+    { monitor='monitor_261', drive='drive_100', output='minecraft:dropper_7' },
+    { monitor='monitor_262', drive='drive_101', output='minecraft:dropper_8' },
+    { monitor='monitor_259', drive='drive_98',  output='minecraft:dropper_5' },
   },
   idleSeconds = 120,
   adminIdleSeconds = 120,

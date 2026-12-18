@@ -202,17 +202,107 @@ local function shopButton(x,y,w,h,label,bg,action,value)
   drawText(shop,x+math.floor((w-#label)/2),y+math.floor((h-1)/2),label,colors.white,bg)
   hit(x,y,w,h,action,value)
 end
-local function shopFrame(title,subtitle)
-  shop.setBackgroundColor(colors.black); shop.clear()
-  if current~='welcome' then centered(1,'P A Y O U T   /   '..title,colors.yellow,colors.black) end
-  centered(2,subtitle:sub(1,sw-4),colors.lightGray,colors.black)
+local function displayHeader(m,w,title)
+  bar(m,1,'',colors.brown)
+  local left,right='DISK INSIDE','ITEM COLLECT'
+  local accent=frame and colors.yellow or colors.white
+  drawText(m,1,1,left,accent,colors.brown)
+  drawText(m,w-#right+1,1,right,accent,colors.brown)
+  local room=w-#left-#right-2
+  title=tostring(title or ''):sub(1,room)
+  drawText(m,math.floor((w-#title)/2)+1,1,title,colors.lime,colors.brown)
 end
-local function directions()
-  local arrow=frame and colors.yellow or colors.white
-  local left='vv OUTPUT vv'; local right='vv DISK DRIVE vv'
-  local bg=current=='welcome' and colors.gray or colors.black
-  drawText(shop,2,sh-3,left,arrow,bg)
-  drawText(shop,sw-#right,sh-3,right,arrow,bg)
+-- Advanced monitors use 2 x 3 subpixels per character. Each cell has two
+-- colours, so map any extra shades to the nearer of its two main colours.
+local artRGB={['0']={240,240,240},['1']={242,178,51},['4']={222,222,108},
+  ['6']={242,178,204},['7']={76,76,76},['8']={153,153,153},
+  ['c']={127,102,76},['e']={204,76,76},['f']={17,17,17}}
+local function artDistance(a,b)
+  local x,y=artRGB[a],artRGB[b]
+  return (x[1]-y[1])^2+(x[2]-y[2])^2+(x[3]-y[3])^2
+end
+local function paintFine(m,x,y,w,h,sample)
+  for row=0,h-1 do
+    local chars,front,back={},{},{}
+    for col=0,w-1 do
+      local pixels,counts,order={},{},{}
+      for dy=0,2 do for dx=0,1 do
+        local color=sample(col*2+dx,row*3+dy,w*2,h*3)
+        pixels[#pixels+1]=color
+        if not counts[color] then counts[color]=0; order[#order+1]=color end
+        counts[color]=counts[color]+1
+      end end
+      table.sort(order,function(a,b) if counts[a]==counts[b] then return a<b end return counts[a]>counts[b] end)
+      local bg=order[1]; local fg=order[2] or bg
+      for i=1,6 do
+        if pixels[i]~=bg and pixels[i]~=fg then pixels[i]=artDistance(pixels[i],bg)<=artDistance(pixels[i],fg) and bg or fg end
+      end
+      if pixels[6]==fg and fg~=bg then fg,bg=bg,fg end
+      local mask=0
+      for i=1,5 do if pixels[i]==fg and fg~=bg then mask=mask+2^(i-1) end end
+      chars[#chars+1]=fg==bg and ' ' or string.char(128+mask)
+      front[#front+1]=fg; back[#back+1]=bg
+    end
+    m.setCursorPos(x,y+row); m.blit(table.concat(chars),table.concat(front),table.concat(back))
+  end
+end
+local function sparkle(x,y,w,h,phase)
+  return ((x*7+y*11+phase*3)%53==0) and (y<3 or x<2 or x>w-3)
+end
+local function winePixel(x,y,w,h)
+  local cx=math.floor(w/2); local phase=animFrame%16
+  local dx=math.abs(x-cx)
+  if sparkle(x,y,w,h,phase) then return '4' end
+  if y==1 and dx<=math.floor(w*0.32) then return '0' end
+  if y>=2 and y<=6 then
+    local edge=math.max(2,math.floor(w*0.32)-(y-2))
+    if dx==edge then return '0' end
+    if dx<edge and y>=3 then
+      if dx==edge-1 and (y+phase)%5<2 then return '6' end
+      return 'e'
+    end
+  end
+  if y==7 and dx<=2 then return '0' end
+  if y>=8 and y<=9 and dx==0 then return '0' end
+  if y==10 and dx<=4 then return '8' end
+  return 'f'
+end
+local function beerPixel(x,y,w,h)
+  local phase=animFrame%16
+  local l,r=2,w-6
+  if sparkle(x,y,w,h,phase) then return '4' end
+  if y>=3 and y<=9 and (x==l or x==r) then return '0' end
+  if y==10 and x>=l and x<=r then return '8' end
+  if x>l and x<r and y>=4 and y<=9 then
+    if x==l+1 or (x*5+y*3+phase)%29==0 then return '4' end
+    return '1'
+  end
+  if y>=1 and y<=3 and x>=l and x<=r then
+    if y==1 and (x+phase)%5==0 then return '8' end
+    return '0'
+  end
+  if (x==r+1 and (y==4 or y==8)) or (x==r+2 and y>=4 and y<=8) then return '8' end
+  return 'f'
+end
+local function renderWelcome(m,w,busy,success,message,interactive)
+  m.setBackgroundColor(colors.black); m.clear(); displayHeader(m,w,'TIKI BAR')
+  local artWidth=math.max(8,math.min(12,math.floor((w-19)/2)))
+  paintFine(m,1,2,artWidth,4,winePixel)
+  paintFine(m,w-artWidth+1,2,artWidth,4,beerPixel)
+  local function middle(y,text,fg)
+    local width=w-2*artWidth
+    text=text:sub(1,width)
+    drawText(m,math.floor((w-#text)/2)+1,y,text,fg or colors.white,colors.black)
+  end
+  middle(2,'~ TIKI BAR ~',frame and colors.yellow or colors.lime)
+  middle(3,busy and 'PLEASE WAIT' or (success and 'COLLECT YOUR ITEMS' or 'INSERT BANK DISK'),colors.white)
+  middle(4,busy and 'BAR IN USE' or (success and 'THANK YOU!' or 'FRESH DRINKS'),colors.lightBlue)
+  if not busy then
+    local bw=math.min(16,w-2*artWidth); local bx=math.floor((w-bw)/2)+1
+    if interactive then shopButton(bx,5,bw,1,success and 'DONE' or 'START',colors.green,success and 'cancel' or 'start')
+    else drawText(m,bx,5,(success and '      DONE      ' or '     START      '):sub(1,bw),colors.white,colors.green) end
+  end
+  bar(m,6,' '..(message or ''),colors.gray,colors.white)
 end
 local function itemColor(k)
   for _,c in ipairs(palette) do if c.value==itemColors[k] then return c.value end end
@@ -221,15 +311,14 @@ end
 local function pageSize() return 1 end
 local function renderShop()
   shopHits={}
-  shop.setBackgroundColor(colors.black); shop.clear()
-  bar(shop,1,'  TIKI BAR  |  '..(current=='catalog' and 'OFFERS' or current=='cart' and 'CART' or 'WELCOME'),colors.brown,colors.yellow)
-  bar(shop,2,' '..(locked() and 'ORDER LOCKED - CONTACT ADMIN' or status),colors.gray,colors.white)
   if current=='welcome' or current=='wait_card' or current=='success' then
-    centered(3,current=='success' and 'COLLECT ITEMS FROM OUTPUT' or 'INSERT BANK DISK',colors.yellow)
-    centered(4,current=='success' and 'Thank you for your purchase!' or 'Your disk is ejected immediately',colors.white)
-    shopButton(2,5,math.min(18,sw-2),1,current=='success' and 'DONE' or 'START',colors.green,current=='success' and 'cancel' or 'start')
-  elseif current=='pin' then
-    bar(shop,1,'  TIKI BAR  |  PIN: '..string.rep('*',#pin),colors.brown,colors.yellow)
+    renderWelcome(shop,sw,false,current=='success',locked() and 'ORDER LOCKED - CONTACT ADMIN' or status,true)
+    return
+  end
+  shop.setBackgroundColor(colors.black); shop.clear()
+  displayHeader(shop,sw,current=='pin' and ('PIN: '..string.rep('*',#pin)) or (current=='catalog' and 'OFFERS' or current=='cart' and 'CART' or 'TIKI BAR'))
+  bar(shop,2,' '..(locked() and 'ORDER LOCKED - CONTACT ADMIN' or status),colors.gray,colors.white)
+  if current=='pin' then
     shopButton(sw-10,2,10,1,'CANCEL',colors.red,'cancel')
     local numbers={'1','2','3','4','5','6','7','8','9','C','0','OK'}
     local w=math.floor((sw-4)/3)
@@ -557,11 +646,8 @@ local function main()
     renderShop()
     for i,mon in ipairs(monitors) do
       if i~=active then
-        mon.device.setBackgroundColor(colors.black); mon.device.clear()
-        bar(mon.device,1,'  TIKI BAR',colors.brown,colors.yellow)
         local busy=pending or account or (current~='welcome' and current~='success')
-        bar(mon.device,3,busy and ' ANOTHER CUSTOMER IS SHOPPING' or ' INSERT BANK DISK OR PRESS START',colors.gray,colors.white)
-        if not busy then drawText(mon.device,2,5,'     START      ',colors.white,colors.green) end
+        renderWelcome(mon.device,mon.w,busy,false,busy and 'ANOTHER CUSTOMER IS SHOPPING' or 'INSERT YOUR DISK OR PRESS START',false)
       end
     end
     renderAdmin()

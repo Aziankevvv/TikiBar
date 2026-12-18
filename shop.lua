@@ -222,15 +222,15 @@ local function pageSize() return 1 end
 local function renderShop()
   shopHits={}
   shop.setBackgroundColor(colors.black); shop.clear()
-  bar(shop,1,'  TIKI BAR  |  '..(current=='catalog' and 'ANGEBOT' or current=='cart' and 'WARENKORB' or 'WILLKOMMEN'),colors.brown,colors.yellow)
-  bar(shop,2,' '..(locked() and 'BESTELLUNG GESPERRT - ADMIN RUFEN' or status),colors.gray,colors.white)
+  bar(shop,1,'  TIKI BAR  |  '..(current=='catalog' and 'OFFERS' or current=='cart' and 'CART' or 'WELCOME'),colors.brown,colors.yellow)
+  bar(shop,2,' '..(locked() and 'ORDER LOCKED - CONTACT ADMIN' or status),colors.gray,colors.white)
   if current=='welcome' or current=='wait_card' or current=='success' then
-    centered(3,current=='success' and 'WARE AM AUSGANG ABHOLEN' or 'BANKKARTE IN LAUFWERK EINLEGEN',colors.yellow)
-    centered(4,current=='success' and 'Vielen Dank fuer deinen Einkauf!' or 'Karte wird sofort wieder ausgeworfen',colors.white)
-    shopButton(2,5,math.min(18,sw-2),1,current=='success' and 'FERTIG' or 'START',colors.green,current=='success' and 'cancel' or 'start')
+    centered(3,current=='success' and 'COLLECT ITEMS FROM OUTPUT' or 'INSERT BANK DISK',colors.yellow)
+    centered(4,current=='success' and 'Thank you for your purchase!' or 'Your disk is ejected immediately',colors.white)
+    shopButton(2,5,math.min(18,sw-2),1,current=='success' and 'DONE' or 'START',colors.green,current=='success' and 'cancel' or 'start')
   elseif current=='pin' then
     bar(shop,1,'  TIKI BAR  |  PIN: '..string.rep('*',#pin),colors.brown,colors.yellow)
-    shopButton(sw-10,2,10,1,'ABBRUCH',colors.red,'cancel')
+    shopButton(sw-10,2,10,1,'CANCEL',colors.red,'cancel')
     local numbers={'1','2','3','4','5','6','7','8','9','C','0','OK'}
     local w=math.floor((sw-4)/3)
     local start=math.floor((sw-(3*w+2))/2)+1
@@ -239,10 +239,10 @@ local function renderShop()
       shopButton(start+col*(w+1),3+row,w,1,k,k=='OK' and colors.green or (k=='C' and colors.red or colors.blue),'pin',k)
     end
   elseif current=='confirm' then
-    centered(3,'GESAMT: $'..cash(total()),colors.yellow)
-    centered(4,'Ware wird am Ausgang ausgegeben',colors.white)
-    shopButton(2,5,18,1,'KAUFEN',colors.green,'purchase')
-    shopButton(22,5,14,1,'ZURUECK',colors.red,'back')
+    centered(3,'TOTAL: $'..cash(total()),colors.yellow)
+    centered(4,'Items will be sent to the output',colors.white)
+    shopButton(2,5,18,1,'BUY',colors.green,'purchase')
+    shopButton(22,5,14,1,'BACK',colors.red,'back')
   else
     local rows=current=='cart' and cartRows() or offered()
     local p=current=='cart' and cartPage or page
@@ -254,33 +254,38 @@ local function renderShop()
       local width=sw-8
       local offset=#name>width and animFrame%(#name-width+1) or 0
       drawText(shop,2,3,name:sub(offset+1,offset+width),itemColor(r.key),colors.black)
-      local info='$'..cash(prices[r.key])..'  x'..(cart[r.key] or 0)..'  Vorrat:'..r.count..'  '..p..'/'..pages
+      local info='$'..cash(prices[r.key])..'  x'..(cart[r.key] or 0)..'  Stock:'..r.count..'  '..p..'/'..pages
       drawText(shop,2,4,info,colors.yellow,colors.black)
       shopButton(2,5,5,1,'<',colors.blue,'prev')
       shopButton(8,5,5,1,'>',colors.blue,'next')
       shopButton(14,5,5,1,'-',colors.red,'remove',r.key)
       shopButton(20,5,5,1,'+',colors.green,'add',r.key)
-    else centered(3,current=='cart' and 'Warenkorb leer' or 'Keine Angebote',colors.lightGray) end
-    shopButton(27,5,12,1,'KASSE',colors.green,'checkout')
-    shopButton(2,6,14,1,current=='cart' and 'ANGEBOT' or 'WARENKORB',colors.purple,'toggle')
-    shopButton(17,6,12,1,'ENDE',colors.red,'end')
+    else centered(3,current=='cart' and 'Cart is empty' or 'No items available',colors.lightGray) end
+    shopButton(27,5,12,1,'CHECKOUT',colors.green,'checkout')
+    shopButton(2,6,14,1,current=='cart' and 'OFFERS' or 'CART',colors.purple,'toggle')
+    shopButton(17,6,12,1,'EXIT',colors.red,'end')
     drawText(shop,30,6,'$'..cash(total()),colors.lime,colors.black)
   end
 end
 
 local adminHits={}
-local adminUnlocked, adminInput, adminShift, adminLastTouch = false, '', true, os.clock()
+local adminUnlocked, adminInput, adminLastTouch = false, '', os.clock()
 local adminPasswordInput = ''
 local function renderTerminal()
   term.setBackgroundColor(colors.black); term.setTextColor(colors.white)
   term.clear(); term.setCursorPos(1,1)
   term.write('TIKI BAR - ADMIN')
   term.setCursorPos(1,3)
-  if adminUnlocked then
-    term.write('Admin angemeldet.')
-    term.setCursorPos(1,4); term.write('Einstellungen am Monitor.')
+  if adminUnlocked and adminMode=='name' and selected then
+    term.write('Enter item name:')
+    term.setCursorPos(1,4); term.write(adminInput:sub(-term.getSize()))
+    term.setCursorPos(1,6); term.write('Enter = save  |  Esc = cancel')
+    term.setCursorPos(1,7); term.write('Empty name restores the original.')
+  elseif adminUnlocked then
+    term.write('Admin signed in.')
+    term.setCursorPos(1,4); term.write('Use the admin monitor to change settings.')
   else
-    term.write('Passwort eingeben und Enter druecken:')
+    term.write('Enter password and press Enter:')
     term.setCursorPos(1,4); term.write(string.rep('*',#adminPasswordInput))
     term.setCursorPos(1,6); term.write(astatus:sub(1,term.getSize()))
   end
@@ -308,24 +313,15 @@ local function renderAdmin()
   admin.setBackgroundColor(colors.black); admin.clear()
   if not adminUnlocked then
     bar(admin,1,' ADMIN LOGIN',colors.black,colors.yellow)
-    bar(admin,3,' Passwort am Computer eingeben',colors.gray,colors.white)
-    bar(admin,5,' Danach Enter druecken',colors.gray,colors.white)
+    bar(admin,3,' Enter password on the computer',colors.gray,colors.white)
+    bar(admin,5,' Then press Enter',colors.gray,colors.white)
   elseif selected and adminMode=='name' then
-    bar(admin,1,' ARTIKELNAME',colors.black,colors.yellow)
+    bar(admin,1,' ITEM NAME',colors.black,colors.yellow)
     bar(admin,2,' '..adminInput:sub(-aw+2),colors.gray,colors.white)
-    local rows={'QWERTYUIOP','ASDFGHJKL','ZXCVBNM','1234567890'}
-    local width=math.floor(aw/10)
-    for row,letters in ipairs(rows) do
-      for col=1,#letters do
-        local letter=letters:sub(col,col)
-        if not adminShift then letter=letter:lower() end
-        adminButton((col-1)*width+1,2+row*2,width-1,1,letter,colors.blue,'text',letter)
-      end
-    end
-    local width2=math.floor(aw/5)
-    local labels={'SHIFT','SPACE','DEL','OK','ABBRUCH'}
-    local actions={'shift','space','delete','text_ok','text_cancel'}
-    for i=1,5 do adminButton((i-1)*width2+1,12,width2-1,1,labels[i],i==4 and colors.green or colors.gray,actions[i]) end
+    bar(admin,4,' Type on the computer',colors.black,colors.white)
+    bar(admin,6,' Enter = save | Esc = cancel',colors.black,colors.white)
+    bar(admin,8,' Empty name restores original',colors.black,colors.lightGray)
+    adminButton(2,ah-3,math.min(16,aw-2),3,'CANCEL',colors.red,'text_cancel')
   elseif selected then
     local r=byKey[selected]
     bar(admin,1,' '..(r and r.label or 'ITEM'),colors.black,colors.yellow)
@@ -484,8 +480,8 @@ local function shopTouch(x,y)
       local loginAccount=account
       status='Contacting bank ...'
       bank('bal',nil,function(ok,result)
-        if ok and account==loginAccount and tonumber(result) then balance=tonumber(result); lb.balance(account,cardLabel,balance); current='catalog'; page=1; refresh(); status='Mit + und - auswaehlen'; tone(16)
-        else pin=''; status=ok==nil and 'Bank antwortet nicht; Neustart' or 'Anmeldung fehlgeschlagen'; tone(2) end
+        if ok and account==loginAccount and tonumber(result) then balance=tonumber(result); lb.balance(account,cardLabel,balance); current='catalog'; page=1; refresh(); status='Use + and - to select items'; tone(16)
+        else pin=''; status=ok==nil and 'Bank timed out; restart required' or 'Sign in failed'; tone(2) end
       end)
     elseif k and k~='OK' then
       if #pin<5 then pin=pin..k else status='Maximum 5 digits' end
@@ -511,6 +507,13 @@ local function shopTouch(x,y)
     reset('Signed out. Insert a disk to shop again.')
   end
 end
+local function saveItemName()
+  if not adminUnlocked or adminMode~='name' or not selected then return end
+  local name=adminInput:match('^%s*(.-)%s*$')
+  itemNames[selected]=name~='' and name or nil
+  save(namesPath,itemNames); refresh(); adminMode='price'; astatus='Name saved'; tone(16)
+  adminInput=''
+end
 local function adminTouch(x,y)
   if not adminUnlocked then return end
   local action,value
@@ -519,20 +522,10 @@ local function adminTouch(x,y)
       action,value=area.action,area.value; break
     end
   end
-  if action=='text' then
-    if #adminInput<40 then adminInput=adminInput..value end
-  elseif action=='shift' then adminShift=not adminShift
-  elseif action=='space' then if #adminInput<40 then adminInput=adminInput..' ' end
-  elseif action=='delete' then adminInput=adminInput:sub(1,-2)
-  elseif action=='text_cancel' then
+  if action=='text_cancel' then
     adminInput=''; adminMode='price'
-  elseif action=='text_ok' then
-    local name=adminInput:match('^%s*(.-)%s*$')
-    itemNames[selected]=name~='' and name or nil
-    save(namesPath,itemNames); refresh(); adminMode='price'; astatus='Name gespeichert'; tone(16)
-    adminInput=''; adminShift=true
-  elseif action=='lock' then adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Gesperrt'
-  elseif action=='choose_name' then adminMode='name'; adminInput=''; adminShift=true
+  elseif action=='lock' then adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Locked'
+  elseif action=='choose_name' then adminMode='name'; adminInput=''; astatus='Type the name on the computer'
   elseif action=='select' then
     selected=value; digits=tostring(prices[value] or ''); adminMode='price'; astatus='Enter price'
   elseif action=='key' then
@@ -567,7 +560,7 @@ local function main()
         mon.device.setBackgroundColor(colors.black); mon.device.clear()
         bar(mon.device,1,'  TIKI BAR',colors.brown,colors.yellow)
         local busy=pending or account or (current~='welcome' and current~='success')
-        bar(mon.device,3,busy and ' EIN ANDERER EINKAUF LAEUFT' or ' BANKKARTE EINLEGEN ODER START DRUECKEN',colors.gray,colors.white)
+        bar(mon.device,3,busy and ' ANOTHER CUSTOMER IS SHOPPING' or ' INSERT BANK DISK OR PRESS START',colors.gray,colors.white)
         if not busy then drawText(mon.device,2,5,'     START      ',colors.white,colors.green) end
       end
     end
@@ -575,16 +568,23 @@ local function main()
     renderTerminal()
     local ev,a,b,c=os.pullEventRaw()
     if ev=='terminate' then return
-    elseif ev=='char' and not adminUnlocked then
-      if #adminPasswordInput<40 then adminPasswordInput=adminPasswordInput..a end
+    elseif (ev=='char' or ev=='paste') and not adminUnlocked then
+      if type(a)=='string' then adminPasswordInput=(adminPasswordInput..a:gsub('%c','')):sub(1,40) end
+    elseif (ev=='char' or ev=='paste') and adminUnlocked and adminMode=='name' and selected then
+      if type(a)=='string' then adminInput=(adminInput..a:gsub('%c','')):sub(1,40); adminLastTouch=os.clock() end
     elseif ev=='key' and not adminUnlocked then
       if a==keys.backspace then adminPasswordInput=adminPasswordInput:sub(1,-2)
       elseif a==keys.enter or a==keys.numPadEnter then
         if adminPasswordInput==(cfg.adminPassword or 'Filipp') then
-          adminUnlocked=true; adminLastTouch=os.clock(); astatus='Angemeldet'; tone(16)
-        else astatus='Falsches Passwort'; tone(2) end
+          adminUnlocked=true; adminLastTouch=os.clock(); astatus='Signed in'; tone(16)
+        else astatus='Incorrect password'; tone(2) end
         adminPasswordInput=''
       end
+    elseif ev=='key' and adminUnlocked and adminMode=='name' and selected then
+      adminLastTouch=os.clock()
+      if a==keys.backspace then adminInput=adminInput:sub(1,-2)
+      elseif a==keys.enter or a==keys.numPadEnter then saveItemName()
+      elseif a==keys.escape then adminInput=''; adminMode='price'; astatus='Name edit cancelled' end
     elseif ev=='monitor_touch' then
       if a==cfg.adminMonitor then adminLastTouch=os.clock(); tone(8); adminTouch(b,c)
       else
@@ -614,9 +614,9 @@ local function main()
     elseif ev=='timer' and a==tick then
       animFrame=(animFrame+1)%3600; frame=math.floor(animFrame/2)%2==1
       tick=os.startTimer(current=='welcome' and 0.35 or 1)
-      if not pending and current~='welcome' and os.clock()-lastTouch>=cfg.idleSeconds then reset('Sitzung abgelaufen') end
+      if not pending and current~='welcome' and os.clock()-lastTouch>=cfg.idleSeconds then reset('Session expired') end
       if adminUnlocked and os.clock()-adminLastTouch>=(cfg.adminIdleSeconds or 120) then
-        adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Automatisch gesperrt'
+        adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Automatically locked'
       end
       if poisoned then status='Uncertain bank response: restart computer'; if current~='welcome' then reset(status) end end
     end

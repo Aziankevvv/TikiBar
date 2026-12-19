@@ -1,4 +1,4 @@
--- Payout shop for CC:Tweaked. Keep the computer and admin monitor private.
+-- Tiki Bar for CC:Tweaked. Keep the computer and admin monitor private.
 local cfg = dofile('shop_config.lua')
 local lb = dofile('leaderboard_client.lua')
 local pricesPath, colorsPath, namesPath, journalPath = '/shop_prices', '/shop_colors', '/shop_names', '/shop_open_purchase'
@@ -53,6 +53,14 @@ local aw, ah = admin.getSize()
 assert(aw >= 30 and ah >= 14, 'Admin monitor needs at least 30 x 14 characters')
 assert(type(cfg.sides)=='table' and #cfg.sides==4, 'Configure four sides in shop_config.lua')
 local monitors, drives, outputs, used = {}, {}, {}, {[cfg.adminMonitor]=true}
+-- The customer screens have their own palette. The admin palette stays standard.
+local inks = '0123456789abcdef'
+local night = {
+  0xfff4d8, 0xff9a32, 0xff579b, 0x7adfff, 0xffdc57, 0xbaf054, 0xffb7ad, 0x1b2a46,
+  0x99bcd3, 0x36ebce, 0xc592ff, 0x235397, 0x98304b, 0x138279, 0xff5458, 0x090f25,
+}
+local colorInk={}
+for i=1,#night do colorInk[2^(i-1)]=inks:sub(i,i) end
 for i,side in ipairs(cfg.sides) do
   assert(type(side.monitor)=='string' and type(side.drive)=='string' and type(side.output)=='string', 'Configure monitor, drive and output for side '..i)
   assert(side.monitor~=side.drive and side.monitor~=side.output and side.drive~=side.output and not used[side.monitor] and not used[side.drive] and not used[side.output], 'Every monitor, drive and output must be unique')
@@ -61,15 +69,18 @@ for i,side in ipairs(cfg.sides) do
   mon.setTextScale(0.5)
   local w,h=mon.getSize()
   assert(w>=39 and h>=6, 'Shop monitor needs at least 39 x 6 characters: '..side.monitor)
-  monitors[i]={device=mon,w=w,h=h}; drives[side.drive]=i
+  if mon.setPaletteColor then
+    for j,rgb in ipairs(night) do mon.setPaletteColor(2^(j-1),rgb) end
+  end
+  monitors[i]={device=mon,w=w,h=h,lines={}}; drives[side.drive]=i
   assert(peripheral.wrap(side.drive), 'Disk drive missing: '..side.drive)
   local out=assert(peripheral.wrap(side.output), 'Output inventory missing: '..side.output)
   assert(type(out.list)=='function' and type(out.size)=='function', 'Output inventory API missing: '..side.output)
   outputs[i]=out
 end
-local active,shop,sw,sh,output
+local active,output
 local function selectSide(i)
-  active=i; shop=monitors[i].device; sw,sh=monitors[i].w,monitors[i].h
+  active=i
   cfg.drive,cfg.output=cfg.sides[i].drive,cfg.sides[i].output; output=outputs[i]
 end
 selectSide(1)
@@ -140,16 +151,16 @@ end
 local catalog, byKey = {}, {}
 local cart, current, page, apage = {}, 'welcome', 1, 1
 local account, cardLabel, pin, balance = nil, nil, '', nil
-local status, astatus = 'Insert disk or press START', 'Tap an item to set its price'
+local status, astatus = '', 'Tap an item to set its price'
 local selected, digits, cartPage, adminMode = nil, '', 1, 'price'
-local lastTouch, frame, pending, poisoned = os.clock(), false, nil, false
+local lastTouch, pending, poisoned = os.clock(), nil, false
 local animFrame=0
 local priceRevision, confirmRevision, confirmTotal = 0, nil, nil
 local function refresh() catalog, byKey = scan() end
 local function reset(message)
   account, cardLabel, pin, balance = nil,nil,'',nil
   cart, current, page, cartPage = {},'welcome',1,1
-  status=message or 'Insert disk or press START'
+  status=message or ''
 end
 local function card()
   local ok, id=pcall(disk.getID,cfg.drive)
@@ -186,175 +197,536 @@ local function bar(m,y,s,bg,fg)
   local w=m.getSize(); m.setBackgroundColor(bg); m.setTextColor(fg or colors.white); m.setCursorPos(1,y)
   m.write((s..string.rep(' ',w)):sub(1,w))
 end
--- All customer touch areas are registered as they are drawn, so the layout
--- remains usable on different monitor sizes and on both rows of a button.
-local shopHits={}
-local function hit(x,y,w,h,action,value)
-  shopHits[#shopHits+1]={x=x,y=y,w=w,h=h,action=action,value=value}
-end
-local function centered(y,s,fg,bg)
-  s=tostring(s):sub(1,sw)
-  drawText(shop,math.floor((sw-#s)/2)+1,y,s,fg,bg)
-end
-local function shopButton(x,y,w,h,label,bg,action,value)
-  for line=y,y+h-1 do drawText(shop,x,line,string.rep(' ',w),colors.white,bg) end
-  label=tostring(label):sub(1,w)
-  drawText(shop,x+math.floor((w-#label)/2),y+math.floor((h-1)/2),label,colors.white,bg)
-  hit(x,y,w,h,action,value)
-end
-local function displayHeader(m,w,title)
-  bar(m,1,'',colors.brown)
-  local left,right='DISK INSIDE','ITEM COLLECT'
-  local accent=frame and colors.yellow or colors.white
-  drawText(m,1,1,left,accent,colors.brown)
-  drawText(m,w-#right+1,1,right,accent,colors.brown)
-  local room=w-#left-#right-2
-  title=tostring(title or ''):sub(1,room)
-  drawText(m,math.floor((w-#title)/2)+1,1,title,colors.lime,colors.brown)
-end
--- Advanced monitors use 2 x 3 subpixels per character. Each cell has two
--- colours, so map any extra shades to the nearer of its two main colours.
-local artRGB={['0']={240,240,240},['1']={242,178,51},['4']={222,222,108},
-  ['6']={242,178,204},['7']={76,76,76},['8']={153,153,153},
-  ['c']={127,102,76},['e']={204,76,76},['f']={17,17,17}}
-local function artDistance(a,b)
-  local x,y=artRGB[a],artRGB[b]
-  return (x[1]-y[1])^2+(x[2]-y[2])^2+(x[3]-y[3])^2
-end
-local function paintFine(m,x,y,w,h,sample)
-  for row=0,h-1 do
-    local chars,front,back={},{},{}
-    for col=0,w-1 do
-      local pixels,counts,order={},{},{}
-      for dy=0,2 do for dx=0,1 do
-        local color=sample(col*2+dx,row*3+dy,w*2,h*3)
-        pixels[#pixels+1]=color
-        if not counts[color] then counts[color]=0; order[#order+1]=color end
-        counts[color]=counts[color]+1
-      end end
-      table.sort(order,function(a,b) if counts[a]==counts[b] then return a<b end return counts[a]>counts[b] end)
-      local bg=order[1]; local fg=order[2] or bg
-      for i=1,6 do
-        if pixels[i]~=bg and pixels[i]~=fg then pixels[i]=artDistance(pixels[i],bg)<=artDistance(pixels[i],fg) and bg or fg end
+-- Customer art is drawn at 2 x 3 pixels per cell. A dot in a sprite is
+-- transparent. The little details (foam, ice, reflections) move separately.
+local drinks={
+  { -- Ruby wine
+    '...00000000...',
+    '...3......3...',
+    '..30......03..',
+    '..3rrrrrrrr3..',
+    '..3eeeeeeec3..',
+    '..30eeee22c3..',
+    '..36eee22cc3..',
+    '...36e22cc3...',
+    '....330033....',
+    '......03......',
+    '......03......',
+    '......03......',
+    '.....3003.....',
+    '...30000003...',
+  },
+  { -- Striped soda cup and bent straw
+    '.........2222.',
+    '........22....',
+    '.......22.....',
+    '..3333303333..',
+    '.000000000000.',
+    '..3eeeeeeee3..',
+    '..30ee00ee03..',
+    '..30ee00ee03..',
+    '...0ee00ee0...',
+    '...0ee00ee0...',
+    '...3ee00ee3...',
+    '...3ee00ee3...',
+    '....300003....',
+    '....333333....',
+  },
+  { -- Pineapple cooler
+    '....5...5.....',
+    '..5.55.d5..5..',
+    '..d5.555.55d..',
+    '...d5d5d55....',
+    '....dddddd....',
+    '...14444441...',
+    '..144444441c..',
+    '..144444441c..',
+    '..144444441c..',
+    '..144444441c..',
+    '..144444441c..',
+    '..144444441c..',
+    '...111111cc...',
+    '....cccccc....',
+  },
+  { -- Beer stein
+    '....000.......',
+    '..00000000....',
+    '.0000000000...',
+    '.300300003333.',
+    '.340444443..03',
+    '.341111113..03',
+    '.341111113..03',
+    '.341111113..03',
+    '.341111113..03',
+    '.341111113.303',
+    '.341111113333.',
+    '.341111113....',
+    '.300000003....',
+    '..3333333.....',
+  },
+  { -- Lagoon cocktail with lime
+    '..2......555..',
+    '...2....50505.',
+    '....2...55055.',
+    '00000000000000',
+    '.3..2....5d53.',
+    '..3999999993..',
+    '...3099ddd3...',
+    '....339dd3....',
+    '.....3003.....',
+    '......03......',
+    '......03......',
+    '......03......',
+    '.....3003.....',
+    '...30000003...',
+  },
+  { -- Coconut, paper umbrella and straw
+    '....2......44.',
+    '..22266...44..',
+    '.e22e266.44...',
+    '....1....4....',
+    '....1...4.....',
+    '...00000000...',
+    '..0611111160..',
+    '.c0000000000c.',
+    '.c6cccccc11cc.',
+    '.c1cccccccccc.',
+    '.c11ccccccccc.',
+    '..c11ccccccc..',
+    '...c1cccccc...',
+    '....cccccc....',
+  },
+}
+-- A small sign with heavy strokes, drawn directly in the sky.
+local letters={
+  T={'111111','111111','..11..','..11..','..11..','..11..','..11..'},
+  I={'1111','.11.','.11.','.11.','.11.','.11.','1111'},
+  K={'11..11','11.11.','1111..','111...','1111..','11.11.','11..11'},
+  B={'11111.','11..11','11..11','11111.','11..11','11..11','11111.'},
+  A={'.1111.','11..11','11..11','111111','11..11','11..11','11..11'},
+  R={'11111.','11..11','11..11','11111.','1111..','11.11.','11..11'},
+}
+local function neonSign(put,cx,y,t)
+  local x=cx-23
+  local glint=t%72
+  for i=1,7 do
+    local glyph=letters[('TIKIBAR'):sub(i,i)]
+    if i==5 then x=x+3 end
+    for row,line in ipairs(glyph) do
+      for col=1,#line do
+        if line:sub(col,col)=='1' then
+          local px=x+col-1
+          local ink=i<=4 and (row<4 and '4' or '1') or (row<4 and '6' or 'e')
+          if px-cx+24+math.floor(row/2)==glint then ink='0' end
+          put(px,y+row-1,ink)
+        end
       end
-      if pixels[6]==fg and fg~=bg then fg,bg=bg,fg end
-      local mask=0
-      for i=1,5 do if pixels[i]==fg and fg~=bg then mask=mask+2^(i-1) end end
-      chars[#chars+1]=fg==bg and ' ' or string.char(128+mask)
-      front[#front+1]=fg; back[#back+1]=bg
     end
-    m.setCursorPos(x,y+row); m.blit(table.concat(chars),table.concat(front),table.concat(back))
+    x=x+#glyph[1]+1
   end
 end
-local function sparkle(x,y,w,h,phase)
-  return ((x*7+y*11+phase*3)%53==0) and (y<3 or x<2 or x>w-3)
+
+-- CC's sixth pixel always has the background color. Flip each mask as
+-- necessary. For cells with more than two inks, preserve high contrast
+-- details by choosing the pair with the least total color error.
+local distance={}
+for i,a in ipairs(night) do
+  local d={}
+  for j,b in ipairs(night) do
+    local red=math.floor(a/65536)-math.floor(b/65536)
+    local green=math.floor(a/256)%256-math.floor(b/256)%256
+    local blue=a%256-b%256
+    d[inks:sub(j,j)]=red*red+green*green+blue*blue
+  end
+  distance[inks:sub(i,i)]=d
 end
-local function winePixel(x,y,w,h)
-  local cx=math.floor(w/2); local phase=animFrame%16
-  local dx=math.abs(x-cx)
-  if sparkle(x,y,w,h,phase) then return '4' end
-  if y==1 and dx<=math.floor(w*0.32) then return '0' end
-  if y>=2 and y<=6 then
-    local edge=math.max(2,math.floor(w*0.32)-(y-2))
-    if dx==edge then return '0' end
-    if dx<edge and y>=3 then
-      if dx==edge-1 and (y+phase)%5<2 then return '6' end
-      return 'e'
+local function packCell(p,choices)
+  local fg,bg=choices[1],choices[2]
+  if not bg then return ' ',fg,fg end
+  if #choices>2 then
+    local best=math.huge
+    for i=1,#choices-1 do
+      for j=i+1,#choices do
+        local a,b=distance[choices[i]],distance[choices[j]]
+        local score=0
+        for k=1,6 do score=score+math.min(a[p[k]],b[p[k]]) end
+        if score<best then best=score; fg,bg=choices[i],choices[j] end
+      end
     end
   end
-  if y==7 and dx<=2 then return '0' end
-  if y>=8 and y<=9 and dx==0 then return '0' end
-  if y==10 and dx<=4 then return '8' end
-  return 'f'
+  if distance[fg][p[6]]<distance[bg][p[6]] then fg,bg=bg,fg end
+  local mask=0
+  for k=1,5 do
+    if distance[fg][p[k]]<distance[bg][p[k]] then mask=mask+2^(k-1) end
+  end
+  return string.char(128+mask),fg,bg
 end
-local function beerPixel(x,y,w,h)
-  local phase=animFrame%16
-  local l,r=2,w-6
-  if sparkle(x,y,w,h,phase) then return '4' end
-  if y>=3 and y<=9 and (x==l or x==r) then return '0' end
-  if y==10 and x>=l and x<=r then return '8' end
-  if x>l and x<r and y>=4 and y<=9 then
-    if x==l+1 or (x*5+y*3+phase)%29==0 then return '4' end
-    return '1'
+local function encode(pixels,w,h)
+  local rows={}
+  for y=1,h do
+    local chars,front,back={},{},{}
+    for x=1,w do
+      local p,seen,choices={},{},{}
+      for dy=0,2 do
+        local line=pixels[y*3-2+dy]
+        for dx=0,1 do
+          local ink=line[x*2-1+dx] or 'f'
+          p[#p+1]=ink
+          if not seen[ink] then
+            choices[#choices+1]=ink; seen[ink]=true
+          end
+        end
+      end
+      chars[x],front[x],back[x]=packCell(p,choices)
+    end
+    rows[y]={table.concat(chars),table.concat(front),table.concat(back)}
   end
-  if y>=1 and y<=3 and x>=l and x<=r then
-    if y==1 and (x+phase)%5==0 then return '8' end
-    return '0'
-  end
-  if (x==r+1 and (y==4 or y==8)) or (x==r+2 and y>=4 and y<=8) then return '8' end
-  return 'f'
+  return rows
 end
-local function renderWelcome(m,w,busy,success,message,interactive)
-  m.setBackgroundColor(colors.black); m.clear(); displayHeader(m,w,'TIKI BAR')
-  local artWidth=math.max(8,math.min(12,math.floor((w-19)/2)))
-  paintFine(m,1,2,artWidth,4,winePixel)
-  paintFine(m,w-artWidth+1,2,artWidth,4,beerPixel)
-  local function middle(y,text,fg)
-    local width=w-2*artWidth
-    text=text:sub(1,width)
-    drawText(m,math.floor((w-#text)/2)+1,y,text,fg or colors.white,colors.black)
+
+-- Slide the drinks through two independent windows. The right side
+-- changes halfway through the left side's turn.
+local function pour(put,kind,x,y,size,t)
+  local sprite=drinks[kind]
+  local rise=t%8
+  local cycle=math.floor(size/2)
+  local function bubble(u,v,offset,delay)
+    return u==math.floor(size*offset) and v==math.floor(size*0.8)-math.floor(((t+delay)%16)*cycle/16)
   end
-  middle(2,'~ TIKI BAR ~',frame and colors.yellow or colors.lime)
-  middle(3,busy and 'PLEASE WAIT' or (success and 'COLLECT YOUR ITEMS' or 'INSERT BANK DISK'),colors.white)
-  middle(4,busy and 'BAR IN USE' or (success and 'THANK YOU!' or 'FRESH DRINKS'),colors.lightBlue)
-  if not busy then
-    local bw=math.min(16,w-2*artWidth); local bx=math.floor((w-bw)/2)+1
-    if interactive then shopButton(bx,5,bw,1,success and 'DONE' or 'START',colors.green,success and 'cancel' or 'start')
-    else drawText(m,bx,5,(success and '      DONE      ' or '     START      '):sub(1,bw),colors.white,colors.green) end
+  for v=0,size-1 do
+    local j=math.floor((v+0.5)*14/size)+1
+    local row=sprite[j]
+    for u=0,size-1 do
+      local i=math.floor((u+0.5)*14/size)+1
+      local ink=row:sub(i,i)
+      if kind==1 then
+        if ink=='r' then
+          local surface=math.floor(size*0.23+math.sin(t*math.pi/8+u*0.36))
+          ink=v<surface and '.' or '2'
+        end
+        if i==4 and j>=3 and j<=6 then ink='6' end
+        if u==math.floor(size*0.28) and j==3+math.floor(rise/3) then ink='0' end
+      elseif kind==2 then
+        if j==1 and i==13 and rise<4 then ink='6' end
+        if j>=6 and j<=12 and u==math.floor(size*0.3) and (v+t)%11<4 then ink='6' end
+      elseif kind==3 then
+        if ink=='4' then
+          local step=size>=21 and 7 or 4
+          if (u+v)%step==0 or (u-v)%step==0 then ink='1'
+          elseif (u+v+t)%17==0 then ink='0' end
+        end
+        if j==1 and rise<3 and i==9 then ink='d' end
+      elseif kind==4 then
+        if ink=='1' then
+          if bubble(u,v,0.34,0) or bubble(u,v,0.55,7) or bubble(u,v,0.46,11) then ink='0'
+          elseif size>=20 and u==math.floor(size*0.59) then ink='4' end
+        end
+        if j==1 and i==9 and rise<4 then ink='0' end
+        if (j==4 and i==5) or (j==5 and i==4 and rise>=4) then ink='0' end
+        if j==3 and size>=20 and v%2==0 and (u+t)%5==0 then ink='4' end
+      elseif kind==5 then
+        if ink=='9' and (u+t)%cycle==0 then ink='0' end
+        if j==2 and i==11 and rise<3 then ink='0' end
+      elseif kind==6 then
+        if j==2 and i==4 and rise<4 then ink='0' end
+        if j==7 and i==4+rise then ink='0' end
+        if j>8 and ink=='c' and (u*5+v*3)%17==0 then ink='1' end
+      end
+      if ink~='.' then put(x+u,y+v,ink) end
+    end
   end
-  bar(m,6,' '..(message or ''),colors.gray,colors.white)
+  -- Tiny glints are always one hardware subpixel, even on a taller screen.
+  local phase=(t+kind*3)%24
+  if phase<5 then
+    local gx=x+math.floor(size*0.22)
+    local gy=y+math.floor(size*(kind==6 and 0.56 or 0.29))
+    put(gx,gy,'0')
+    if phase>=1 and phase<=3 then
+      put(gx-1,gy,'0'); put(gx+1,gy,'0'); put(gx,gy-1,'0'); put(gx,gy+1,'0')
+    end
+  end
 end
-local function itemColor(k)
-  for _,c in ipairs(palette) do if c.value==itemColors[k] then return c.value end end
-  return colors.white
+local function drinkWindow(put,x,width,height,t)
+  local size=math.min(height-1,width,28)
+  local top=math.floor((height-1-size)/2)
+  local first=x+math.floor((width-size)/2)
+  local index=math.floor(t/24)%#drinks
+  local progress=math.max(0,(t%24-18)/6)
+  local slide=math.floor(width*progress*progress*(3-2*progress)+0.5)
+  local function clipped(px,py,c)
+    if px>=x and px<x+width then put(px,py,c) end
+  end
+  pour(clipped,index+1,first-slide,top,size,t)
+  if slide>0 then pour(clipped,(index+1)%#drinks+1,first-slide+width,top,size,t) end
+end
+local function canvas(w,h)
+  local width,height=w*2,h*3
+  local pixels={}
+  for y=1,height do pixels[y]={} end
+  local function put(x,y,ink)
+    if x>=0 and x<width and y>=0 and y<height then pixels[y+1][x+1]=ink end
+  end
+  return pixels,put
+end
+local function tropicalScene(w,h,t)
+  local width,height=w*2,h*3
+  local pixels,put=canvas(w,h)
+  local function star(x,y,shift)
+    local step=(t+shift)%16
+    if step<10 then put(x,y,step<4 and '0' or '3') end
+    if step==1 or step==2 then
+      put(x-1,y,'3'); put(x+1,y,'3'); put(x,y-1,'3'); put(x,y+1,'3')
+    end
+  end
+  -- Distant lights and the two overhanging palm fronds.
+  local side=w-25
+  for i=0,1 do
+    local edge=i==0 and 0 or width-1
+    local dir=i==0 and 1 or -1
+    if side>=20 then star(edge+dir*(side-3),2,i*4) end
+    star(edge+dir*2,height-6,9+i*3)
+    if height>=24 then star(edge+dir*math.floor(side/2),1,6+i*5) end
+    local sway=math.floor((t+i*4)%16/8)
+    for j=0,math.min(9,math.floor(side/4)) do
+      put(edge+dir*j,0,'d')
+      if j%3==0 then
+        for n=1,math.floor((side>21 and 6 or 3)-j/2) do
+          local x=edge+dir*(j+math.floor(n/2)+sway)
+          put(x,n-1,'d'); put(x+dir,n-1,'9')
+        end
+      end
+    end
+  end
+  local prompt=math.floor((h-4)/2)+4
+  local signY=(prompt-4)*3
+  neonSign(put,w,signY+1,t)
+  if signY>=3 then
+    for _,i in ipairs({-2,-1,1,2}) do star(w+i*9,math.floor(signY/2)+(i%2),i*3) end
+  end
+  if signY>=6 then
+    local radius=math.min(5,math.floor(signY/2)-1)
+    for j=-radius,radius do
+      for i=-radius,radius do
+        if i*i+j*j<=radius^2 and (i-2)^2+(j+1)^2>radius^2 then
+          put(w+i,math.floor(signY/2)+j,'4')
+        end
+      end
+    end
+  end
+  -- The lagoon has thin, offset ripples with a slow moving reflection.
+  local sea=prompt*3
+  for y=sea,height-1 do
+    local wave=y-sea
+    for x=0,width-1 do put(x,y,wave<3 and '7' or 'f') end
+    if wave%2==0 then
+      local drift=math.floor(3*math.sin(t*math.pi/12+wave))
+      for x=0,width-1 do
+        local ripple=(x+wave*9+drift)%23
+        if ripple<10 then put(x,y,wave==0 and 'd' or 'b') end
+        if ripple<3 then put(x,y,wave==0 and '9' or 'd') end
+      end
+      local span=math.min(8,3+math.floor(wave/2))
+      for x=-span,span do
+        if (x+wave+drift)%11>1 then put(w+x+drift,y,wave%4==0 and '4' or '1') end
+      end
+    end
+  end
+  drinkWindow(put,0,side,height,t)
+  drinkWindow(put,width-side,side,height,t+84)
+  return encode(pixels,w,h),prompt
+end
+
+-- Build complete rows in memory before sending changes to the wired monitors.
+-- The four stations share a single render of each size's current animation.
+local shopHits={}
+local scenes={}
+local function screen(mon)
+  local w,h=mon.w,mon.h
+  local blank={(' '):rep(w),('0'):rep(w),('f'):rep(w)}
+  local lines={}
+  for y=1,h do lines[y]=blank end
+  local ui={w=w,h=h}
+  function ui.scene()
+    local key=w..'x'..h
+    local scene=scenes[key]
+    if not scene or scene.t~=animFrame then
+      local art,prompt=tropicalScene(w,h-1,animFrame)
+      scene={t=animFrame,art=art,prompt=prompt}
+      scenes[key]=scene
+    end
+    for y,row in ipairs(scene.art) do lines[y]=row end
+    return scene.prompt
+  end
+  -- Only fill unused margins. Item names and prices keep their full width.
+  function ui.drinks(y,count,textWidth)
+    local edge=math.min(14,math.floor((w-textWidth)/2)-2)
+    if count<4 or edge<7 then return end
+    local pixels,put=canvas(w,count)
+    drinkWindow(put,2,edge*2,count*3,animFrame)
+    drinkWindow(put,(w-edge-1)*2,edge*2,count*3,animFrame+84)
+    for i,row in ipairs(encode(pixels,w,count)) do lines[y+i-1]=row end
+  end
+  function ui.write(x,y,s,fg,bg)
+    s=s:sub(1,w-x+1)
+    local row=lines[y]
+    local function replace(line,piece)
+      return line:sub(1,x-1)..piece..line:sub(x+#s)
+    end
+    lines[y]={replace(row[1],s),replace(row[2],(fg or '0'):rep(#s)),replace(row[3],(bg or 'f'):rep(#s))}
+  end
+  function ui.center(y,s,fg,bg)
+    s=s:sub(1,w)
+    ui.write(math.floor((w-#s)/2)+1,y,s,fg,bg)
+  end
+  function ui.button(x,y,bw,bh,label,bg,action,value)
+    local fg=(bg=='7' or bg=='b' or bg=='c') and '0' or 'f'
+    local space=(' '):rep(bw)
+    local pad=math.floor((bw-#label)/2)
+    for line=0,bh-1 do
+      local text=line==math.floor((bh-1)/2) and space:sub(1,pad)..label..space:sub(pad+#label+1) or space
+      ui.write(x,y+line,text,fg,bg)
+    end
+    if mon==monitors[active] then
+      shopHits[#shopHits+1]={x=x,y=y,w=bw,h=bh,action=action,value=value}
+    end
+  end
+  function ui.footer()
+    local left,right='DISK INSIDE','ITEM COLLECT'
+    local tip=animFrame%12<6 and '0' or '8'
+    local arrow=string.char(137,152,129)
+    ui.write(1,h,arrow,tip)
+    ui.write(4,h,left,'9')
+    ui.write(w-#right-2,h,right,'4')
+    ui.write(w-2,h,arrow,tip)
+  end
+  function ui.middleButton(label,bg,action)
+    local bw=math.min(w-31,15)
+    ui.button(math.floor((w-bw)/2)+1,h,bw,1,label,bg,action)
+  end
+  function ui.show()
+    for y,row in ipairs(lines) do
+      local old=mon.lines[y]
+      if not old or old[1]~=row[1] or old[2]~=row[2] or old[3]~=row[3] then
+        mon.device.setCursorPos(1,y)
+        mon.device.blit(row[1],row[2],row[3])
+        mon.lines[y]=row
+      end
+    end
+  end
+  return ui
+end
+
+local function welcome(ui,state,message)
+  local row=ui.scene()
+  local caption,ink='INSERT BANK DISK','0'
+  if state=='busy' then
+    caption='PLEASE WAIT'
+    ui.center(ui.h,'IN USE','8')
+  elseif state=='success' then
+    caption,ink='TAKE YOUR ITEMS','4'
+    ui.middleButton('DONE','4','cancel')
+  elseif state=='wait_card' then
+    if status~='Please insert your bank disk' then caption,ink=status,'6' end
+    ui.middleButton('CANCEL','6','cancel')
+  else
+    ui.middleButton('START','9','start')
+  end
+  if message and message~='' then
+    caption,ink=message,'6'
+  end
+  ui.center(row,caption,ink)
+end
+local function pinScreen(ui)
+  local w,h=ui.w,ui.h
+  local dots=('*'):rep(#pin)..('-'):rep(5-#pin)
+  ui.write(2,1,status:sub(1,w-13),'0')
+  ui.write(w-10,1,'PIN  '..dots,'4')
+  local keys={'1','2','3','4','5','6','7','8','9','C','0','OK'}
+  local bw=math.floor((w-4)/3)
+  local start=math.floor((w-(3*bw+2))/2)+1
+  for i,key in ipairs(keys) do
+    local col=(i-1)%3; local row=math.floor((i-1)/3)
+    local y=2+math.floor(row*(h-2)/4)
+    local bottom=2+math.floor((row+1)*(h-2)/4)
+    local bg=key=='OK' and '9' or key=='C' and '6' or (row+col)%2==0 and '7' or 'b'
+    ui.button(start+col*(bw+1),y,bw,bottom-y,key,bg,'pin',key)
+  end
+  ui.middleButton('CANCEL','6','cancel')
+end
+local function checkoutScreen(ui)
+  local w,h=ui.w,ui.h
+  local bw=math.floor((w-3)/2)
+  local bh=math.max(1,math.floor((h-2)/3))
+  local pickup='Pick up on the right'
+  local amount='TOTAL  $'..cash(total())
+  ui.drinks(2,h-bh-2,math.max(#amount,#pickup))
+  ui.center(1,status,'0')
+  ui.center(math.floor((h-bh)/2),amount,'4')
+  ui.center(math.floor((h-bh)/2)+1,pickup,'3')
+  ui.button(2,h-bh,bw,bh,'BUY','9','purchase')
+  ui.button(w-bw,h-bh,bw,bh,'BACK','7','back')
 end
 local function pageSize() return 1 end
+local function catalogScreen(ui)
+  local w,h=ui.w,ui.h
+  local inCart=current=='cart'
+  local rows=inCart and cartRows() or offered()
+  local pages=math.max(1,#rows)
+  local p=math.min(inCart and cartPage or page,pages)
+  if inCart then cartPage=p else page=p end
+  local heading=(inCart and 'CART' or 'MENU')..'  '..p..'/'..pages
+  if status~='' then
+    ui.center(1,status,'6')
+  else
+    local money='Balance $'..cash(balance)
+    ui.write(2,1,heading,'9')
+    ui.write(w-#money,1,money,'8')
+  end
+  local r=rows[p]
+  local bh=math.max(1,math.floor((h-2)/4))
+  local y=h-2*bh
+  local mid=math.floor(y/2)
+  if r then
+    local width=w-2
+    local offset=#r.label>width and math.floor(animFrame/3)%(#r.label-width+1) or 0
+    local info='$'..cash(prices[r.key])..'   x'..(cart[r.key] or 0)..'   Stock '..r.count
+    ui.drinks(2,y-2,math.max(#r.label,#info))
+    ui.center(mid,r.label:sub(offset+1,offset+width),colorInk[itemColors[r.key]] or '0')
+    ui.center(mid+1,info,'4')
+    local bw=math.floor((w-6)/6)
+    ui.button(2,y,bw,bh,'<','7','prev')
+    ui.button(3+bw,y,bw,bh,'>','7','next')
+    ui.button(4+2*bw,y,bw,bh,'-','6','remove',r.key)
+    ui.button(5+3*bw,y,bw,bh,'+','3','add',r.key)
+  else ui.center(mid,inCart and 'Cart is empty' or 'No items available','8') end
+  local split=6+4*math.floor((w-6)/6)
+  ui.button(split,y,w-split,bh,'CHECKOUT','9','checkout')
+  ui.button(2,y+bh,8,bh,inCart and 'OFFERS' or 'CART','b','toggle')
+  ui.button(w-8,y+bh,8,bh,'EXIT','c','end')
+  ui.center(y+bh+math.floor((bh-1)/2),'$'..cash(total()),'9')
+end
 local function renderShop()
   shopHits={}
-  if current=='welcome' or current=='wait_card' or current=='success' then
-    renderWelcome(shop,sw,false,current=='success',locked() and 'ORDER LOCKED - CONTACT ADMIN' or status,true)
-    return
-  end
-  shop.setBackgroundColor(colors.black); shop.clear()
-  displayHeader(shop,sw,current=='pin' and ('PIN: '..string.rep('*',#pin)) or (current=='catalog' and 'OFFERS' or current=='cart' and 'CART' or 'TIKI BAR'))
-  bar(shop,2,' '..(locked() and 'ORDER LOCKED - CONTACT ADMIN' or status),colors.gray,colors.white)
-  if current=='pin' then
-    shopButton(sw-10,2,10,1,'CANCEL',colors.red,'cancel')
-    local numbers={'1','2','3','4','5','6','7','8','9','C','0','OK'}
-    local w=math.floor((sw-4)/3)
-    local start=math.floor((sw-(3*w+2))/2)+1
-    for i,k in ipairs(numbers) do
-      local col=(i-1)%3; local row=math.floor((i-1)/3)
-      shopButton(start+col*(w+1),3+row,w,1,k,k=='OK' and colors.green or (k=='C' and colors.red or colors.blue),'pin',k)
+  local busy=pending or account or (current~='welcome' and current~='success')
+  local blocked=locked() and not pending
+  for i,mon in ipairs(monitors) do
+    local ui=screen(mon)
+    if i~=active then
+      welcome(ui,busy and 'busy' or 'welcome')
+    elseif current=='welcome' or current=='wait_card' or current=='success' then
+      welcome(ui,current,current=='welcome' and status or nil)
+    elseif current=='pin' then pinScreen(ui)
+    elseif current=='confirm' then checkoutScreen(ui)
+    else catalogScreen(ui) end
+    if blocked then
+      ui.center(1,' ORDER LOCKED - CONTACT ADMIN ','0','c')
     end
-  elseif current=='confirm' then
-    centered(3,'TOTAL: $'..cash(total()),colors.yellow)
-    centered(4,'Items will be sent to the output',colors.white)
-    shopButton(2,5,18,1,'BUY',colors.green,'purchase')
-    shopButton(22,5,14,1,'BACK',colors.red,'back')
-  else
-    local rows=current=='cart' and cartRows() or offered()
-    local p=current=='cart' and cartPage or page
-    local pages=math.max(1,#rows); p=math.min(p,pages)
-    if current=='cart' then cartPage=p else page=p end
-    local r=rows[p]
-    if r then
-      local name=r.label
-      local width=sw-8
-      local offset=#name>width and animFrame%(#name-width+1) or 0
-      drawText(shop,2,3,name:sub(offset+1,offset+width),itemColor(r.key),colors.black)
-      local info='$'..cash(prices[r.key])..'  x'..(cart[r.key] or 0)..'  Stock:'..r.count..'  '..p..'/'..pages
-      drawText(shop,2,4,info,colors.yellow,colors.black)
-      shopButton(2,5,5,1,'<',colors.blue,'prev')
-      shopButton(8,5,5,1,'>',colors.blue,'next')
-      shopButton(14,5,5,1,'-',colors.red,'remove',r.key)
-      shopButton(20,5,5,1,'+',colors.green,'add',r.key)
-    else centered(3,current=='cart' and 'Cart is empty' or 'No items available',colors.lightGray) end
-    shopButton(27,5,12,1,'CHECKOUT',colors.green,'checkout')
-    shopButton(2,6,14,1,current=='cart' and 'OFFERS' or 'CART',colors.purple,'toggle')
-    shopButton(17,6,12,1,'EXIT',colors.red,'end')
-    drawText(shop,30,6,'$'..cash(total()),colors.lime,colors.black)
+    ui.footer()
+    ui.show()
   end
+end
+local function itemColor(k)
+  return colorRanks[itemColors[k]] and itemColors[k] or colors.white
 end
 
 local adminHits={}
@@ -569,31 +941,34 @@ local function shopTouch(x,y)
       local loginAccount=account
       status='Contacting bank ...'
       bank('bal',nil,function(ok,result)
-        if ok and account==loginAccount and tonumber(result) then balance=tonumber(result); lb.balance(account,cardLabel,balance); current='catalog'; page=1; refresh(); status='Use + and - to select items'; tone(16)
+        if ok and account==loginAccount and tonumber(result) then balance=tonumber(result); lb.balance(account,cardLabel,balance); current='catalog'; page=1; refresh(); status=''; tone(16)
         else pin=''; status=ok==nil and 'Bank timed out; restart required' or 'Sign in failed'; tone(2) end
       end)
     elseif k and k~='OK' then
       if #pin<5 then pin=pin..k else status='Maximum 5 digits' end
     end
   elseif action=='purchase' then purchase()
-  elseif action=='back' then current='cart'
+  elseif action=='back' then current='cart'; status=''
   elseif action=='item' or action=='add' or action=='remove' then
     local r=byKey[value]
     if r then
+      status=''
       local remove=action=='remove' or (action=='item' and current=='cart')
       if remove then cart[value]=math.max(0,(cart[value] or 0)-1)
       elseif (cart[value] or 0)<r.count and total()+(prices[value] or 0)<=MAX then cart[value]=(cart[value] or 0)+1 end
     end
   elseif action=='prev' then
+    status=''
     if current=='cart' then cartPage=math.max(1,cartPage-1) else page=math.max(1,page-1) end
   elseif action=='next' then
+    status=''
     if current=='cart' then cartPage=math.min(math.max(1,math.ceil(#cartRows()/pageSize())),cartPage+1)
     else page=math.min(math.max(1,math.ceil(#offered()/pageSize())),page+1) end
-  elseif action=='toggle' then current=current=='cart' and 'catalog' or 'cart'
+  elseif action=='toggle' then current=current=='cart' and 'catalog' or 'cart'; status=''
   elseif action=='checkout' then
-    if total()>0 then confirmRevision=priceRevision; confirmTotal=total(); current='confirm' else status='Cart is empty' end
+    if total()>0 then confirmRevision=priceRevision; confirmTotal=total(); current='confirm'; status='CONFIRM PURCHASE' else status='Cart is empty' end
   elseif action=='end' then
-    reset('Signed out. Insert a disk to shop again.')
+    reset('Signed out')
   end
 end
 local function saveItemName()
@@ -635,7 +1010,8 @@ local function adminTouch(x,y)
   end
 end
 local function main()
-  refresh(); local tick=os.startTimer(0.35)
+  refresh(); local tick=os.startTimer(0.15)
+  local animationOnly=false
   for i,side in ipairs(cfg.sides) do
     local ok,id=pcall(disk.getID,side.drive)
     if ok and type(id)=='number' then
@@ -644,15 +1020,12 @@ local function main()
   end
   while true do
     renderShop()
-    for i,mon in ipairs(monitors) do
-      if i~=active then
-        local busy=pending or account or (current~='welcome' and current~='success')
-        renderWelcome(mon.device,mon.w,busy,false,busy and 'ANOTHER CUSTOMER IS SHOPPING' or 'INSERT YOUR DISK OR PRESS START',false)
-      end
+    if not animationOnly then
+      renderAdmin()
+      renderTerminal()
     end
-    renderAdmin()
-    renderTerminal()
     local ev,a,b,c=os.pullEventRaw()
+    animationOnly=false
     if ev=='terminate' then return
     elseif (ev=='char' or ev=='paste') and not adminUnlocked then
       if type(a)=='string' then adminPasswordInput=(adminPasswordInput..a:gsub('%c','')):sub(1,40) end
@@ -698,11 +1071,13 @@ local function main()
     elseif ev=='timer' and pending and a==pending.timer then
       local p=pending; pending=nil; poisoned=true; p.callback(nil,'timeout')
     elseif ev=='timer' and a==tick then
-      animFrame=(animFrame+1)%3600; frame=math.floor(animFrame/2)%2==1
-      tick=os.startTimer(current=='welcome' and 0.35 or 1)
+      animFrame=(animFrame+1)%576
+      tick=os.startTimer(0.15)
+      animationOnly=true
       if not pending and current~='welcome' and os.clock()-lastTouch>=cfg.idleSeconds then reset('Session expired') end
       if adminUnlocked and os.clock()-adminLastTouch>=(cfg.adminIdleSeconds or 120) then
         adminUnlocked=false; selected=nil; adminInput=''; adminMode='price'; astatus='Automatically locked'
+        animationOnly=false
       end
       if poisoned then status='Uncertain bank response: restart computer'; if current~='welcome' then reset(status) end end
     end
